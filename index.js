@@ -4,7 +4,6 @@ import qrcode from 'qrcode'
 import fs from 'fs'
 import path from 'path'
 import PDFDocument from 'pdfkit'
-import Anthropic from '@anthropic-ai/sdk'
 import OpenAI from 'openai'
 import pkg from 'whatsapp-web.js'
 
@@ -16,16 +15,18 @@ const PORT = process.env.PORT || 3000
 let latestQR = null
 let botReady = false
 
-const anthropic = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY
-})
-
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY
-})
-
 const TMP_DIR = './tmp'
 if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR)
+
+function getOpenAI() {
+  if (!process.env.OPENAI_API_KEY) {
+    throw new Error('Falta configurar OPENAI_API_KEY en Railway.')
+  }
+
+  return new OpenAI({
+    apiKey: process.env.OPENAI_API_KEY
+  })
+}
 
 const client = new Client({
   authStrategy: new LocalAuth({
@@ -63,10 +64,6 @@ client.on('disconnected', (reason) => {
   console.log('WhatsApp desconectado:', reason)
 })
 
-function cleanPrompt(text, command) {
-  return text.replace(command, '').trim()
-}
-
 function helpText() {
   return `🤖 *Geo Zeta Bot*
 
@@ -87,72 +84,78 @@ Ejemplo: audio: explica qué es el azimut
 También puedes enviar una foto y te ayudo a leerla o explicarla.`
 }
 
-async function askClaudeText(prompt) {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    return 'Falta configurar ANTHROPIC_API_KEY en Railway.'
-  }
+function cleanPrompt(text, command) {
+  return text.replace(new RegExp(`^${command}`, 'i'), '').trim()
+}
 
-  const response = await anthropic.messages.create({
-    model: process.env.CLAUDE_MODEL || 'claude-3-5-sonnet-latest',
-    max_tokens: 900,
+async function askOpenAIText(prompt) {
+  const openai = getOpenAI()
+
+  const response = await openai.chat.completions.create({
+    model: process.env.OPENAI_TEXT_MODEL || 'gpt-4.1-mini',
     messages: [
       {
+        role: 'system',
+        content:
+          'Eres Geo Zeta, un asistente académico en español, claro y directo. Ayudas con topografía, minería, geología, legislación minera, resúmenes y tareas. Responde de forma útil y sin rodeos.'
+      },
+      {
         role: 'user',
-        content: `Responde en español, claro y directo como Geo Zeta, asistente académico de topografía, minería, geología y tareas.\n\nPregunta:\n${prompt}`
+        content: prompt
       }
     ]
   })
 
-  return response.content?.[0]?.text || 'No pude generar respuesta.'
+  return response.choices?.[0]?.message?.content || 'No pude generar respuesta.'
 }
 
-async function askClaudeImage(base64, mimeType, userText) {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    return 'Falta configurar ANTHROPIC_API_KEY en Railway.'
-  }
+async function askOpenAIImage(base64, mimeType, userText) {
+  const openai = getOpenAI()
 
-  const response = await anthropic.messages.create({
-    model: process.env.CLAUDE_MODEL || 'claude-3-5-sonnet-latest',
-    max_tokens: 900,
+  const response = await openai.chat.completions.create({
+    model: process.env.OPENAI_VISION_MODEL || 'gpt-4.1-mini',
     messages: [
+      {
+        role: 'system',
+        content:
+          'Eres Geo Zeta. Lee imágenes, fotos de cuaderno, capturas, ejercicios y tablas. Responde en español claro, directo y útil.'
+      },
       {
         role: 'user',
         content: [
           {
-            type: 'image',
-            source: {
-              type: 'base64',
-              media_type: mimeType,
-              data: base64
-            }
+            type: 'text',
+            text: userText || 'Lee esta imagen y explícame qué dice.'
           },
           {
-            type: 'text',
-            text: userText || 'Lee esta imagen y explícame qué dice en español claro y directo.'
+            type: 'image_url',
+            image_url: {
+              url: `data:${mimeType};base64,${base64}`
+            }
           }
         ]
       }
     ]
   })
 
-  return response.content?.[0]?.text || 'No pude leer la imagen.'
+  return response.choices?.[0]?.message?.content || 'No pude leer la imagen.'
 }
 
 async function createPDF(text) {
   const filePath = path.join(TMP_DIR, `geo-zeta-${Date.now()}.pdf`)
+  const stream = fs.createWriteStream(filePath)
 
   const doc = new PDFDocument({
     size: 'A4',
     margin: 50
   })
 
-  doc.pipe(fs.createWriteStream(filePath))
+  doc.pipe(stream)
 
   doc.fontSize(18).text('Geo Zeta', { align: 'center' })
   doc.moveDown()
-  doc.fontSize(14).text('Respuesta generada por IA', { align: 'center' })
+  doc.fontSize(13).text('Documento generado por IA', { align: 'center' })
   doc.moveDown(2)
-
   doc.fontSize(12).text(text, {
     align: 'left',
     lineGap: 5
@@ -160,18 +163,16 @@ async function createPDF(text) {
 
   doc.end()
 
-  await new Promise((resolve) => {
-    doc.on('end', resolve)
-    setTimeout(resolve, 1000)
+  await new Promise((resolve, reject) => {
+    stream.on('finish', resolve)
+    stream.on('error', reject)
   })
 
   return filePath
 }
 
 async function createImage(prompt) {
-  if (!process.env.OPENAI_API_KEY) {
-    throw new Error('Falta configurar OPENAI_API_KEY en Railway.')
-  }
+  const openai = getOpenAI()
 
   const result = await openai.images.generate({
     model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1',
@@ -200,10 +201,7 @@ async function createImage(prompt) {
 }
 
 async function createAudio(text) {
-  if (!process.env.OPENAI_API_KEY) {
-    throw new Error('Falta configurar OPENAI_API_KEY en Railway.')
-  }
-
+  const openai = getOpenAI()
   const filePath = path.join(TMP_DIR, `audio-${Date.now()}.mp3`)
 
   const audio = await openai.audio.speech.create({
@@ -221,8 +219,9 @@ async function createAudio(text) {
 client.on('message', async (msg) => {
   try {
     const text = (msg.body || '').trim()
+    const lower = text.toLowerCase()
 
-    if (text.toLowerCase() === 'ayuda') {
+    if (lower === 'ayuda') {
       await msg.reply(helpText())
       return
     }
@@ -230,9 +229,9 @@ client.on('message', async (msg) => {
     if (msg.hasMedia) {
       const media = await msg.downloadMedia()
 
-      if (media && media.mimetype && media.mimetype.startsWith('image/')) {
+      if (media?.mimetype?.startsWith('image/')) {
         await msg.reply('Estoy leyendo la imagen...')
-        const answer = await askClaudeImage(media.data, media.mimetype, text)
+        const answer = await askOpenAIImage(media.data, media.mimetype, text)
         await msg.reply(answer)
         return
       }
@@ -241,25 +240,29 @@ client.on('message', async (msg) => {
       return
     }
 
-    if (text.toLowerCase().startsWith('pdf:')) {
+    if (lower.startsWith('pdf:')) {
       const topic = cleanPrompt(text, 'pdf:')
+
       if (!topic) {
         await msg.reply('Escribe así: pdf: resumen sobre topografía')
         return
       }
 
       await msg.reply('Estoy creando el PDF...')
-      const content = await askClaudeText(`Haz un documento ordenado sobre: ${topic}`)
+      const content = await askOpenAIText(`Haz un documento ordenado, claro y útil sobre: ${topic}`)
       const pdfPath = await createPDF(content)
       const media = MessageMedia.fromFilePath(pdfPath)
+
       await client.sendMessage(msg.from, media, {
         caption: 'Aquí está tu PDF generado por Geo Zeta.'
       })
+
       return
     }
 
-    if (text.toLowerCase().startsWith('imagen:')) {
+    if (lower.startsWith('imagen:')) {
       const prompt = cleanPrompt(text, 'imagen:')
+
       if (!prompt) {
         await msg.reply('Escribe así: imagen: una mina a cielo abierto')
         return
@@ -268,14 +271,17 @@ client.on('message', async (msg) => {
       await msg.reply('Estoy creando la imagen...')
       const imagePath = await createImage(prompt)
       const media = MessageMedia.fromFilePath(imagePath)
+
       await client.sendMessage(msg.from, media, {
         caption: 'Imagen generada por Geo Zeta.'
       })
+
       return
     }
 
-    if (text.toLowerCase().startsWith('audio:')) {
+    if (lower.startsWith('audio:')) {
       const audioText = cleanPrompt(text, 'audio:')
+
       if (!audioText) {
         await msg.reply('Escribe así: audio: explica qué es el azimut')
         return
@@ -284,15 +290,17 @@ client.on('message', async (msg) => {
       await msg.reply('Estoy creando el audio...')
       const audioPath = await createAudio(audioText)
       const media = MessageMedia.fromFilePath(audioPath)
+
       await client.sendMessage(msg.from, media, {
         sendAudioAsVoice: true
       })
+
       return
     }
 
     if (!text) return
 
-    const answer = await askClaudeText(text)
+    const answer = await askOpenAIText(text)
     await msg.reply(answer)
   } catch (error) {
     console.error('Error:', error)
