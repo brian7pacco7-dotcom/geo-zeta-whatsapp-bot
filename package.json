@@ -1,0 +1,19 @@
+{
+  "name": "geo-zeta-whatsapp-bot",
+  "version": "1.0.0",
+  "description": "Bot de WhatsApp Geo Zeta con IA, PDF, imagen y audio",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.39.0",
+    "openai": "^4.77.0",
+    "express": "^4.21.2",
+    "qrcode": "^1.5.4",
+    "whatsapp-web.js": "^1.26.0",
+    "pdfkit": "^0.15.2",
+    "dotenv": "^16.4.7"
+  }
+}
